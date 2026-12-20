@@ -30309,6 +30309,12 @@ var PartialEvaluator = function PartialEvaluatorClosure() {
      var length3 = fontFile.dict.get('Length3');
     }
    }
+   var fontMatrix = dict.getArray('FontMatrix');
+   if (!isArray(fontMatrix) || fontMatrix.length !== 6 || fontMatrix.some(function (x) {
+     return !isNum(x);
+    })) {
+    fontMatrix = FONT_IDENTITY_MATRIX;
+   }
    properties = {
     type: type,
     name: fontName.name,
@@ -30321,7 +30327,7 @@ var PartialEvaluator = function PartialEvaluatorClosure() {
     composite: composite,
     wideChars: composite,
     fixedPitch: false,
-    fontMatrix: dict.getArray('FontMatrix') || FONT_IDENTITY_MATRIX,
+    fontMatrix: fontMatrix,
     firstChar: firstChar || 0,
     lastChar: lastChar || maxCharIndex,
     bbox: descriptor.getArray('FontBBox'),
@@ -42229,6 +42235,7 @@ var coreCFFParser = __w_pdfjs_require__(15);
 var Util = sharedUtil.Util;
 var bytesToString = sharedUtil.bytesToString;
 var error = sharedUtil.error;
+var warn = sharedUtil.warn;
 var Stream = coreStream.Stream;
 var getGlyphsUnicode = coreGlyphList.getGlyphsUnicode;
 var StandardEncoding = coreEncodings.StandardEncoding;
@@ -42341,33 +42348,24 @@ var FontRendererFactory = function FontRendererFactoryClosure() {
  }
  function compileGlyf(code, cmds, font) {
   function moveTo(x, y) {
-   cmds.push({
-    cmd: 'moveTo',
-    args: [
-     x,
-     y
-    ]
-   });
+   cmds.add('moveTo', [
+    x,
+    y
+   ]);
   }
   function lineTo(x, y) {
-   cmds.push({
-    cmd: 'lineTo',
-    args: [
-     x,
-     y
-    ]
-   });
+   cmds.add('lineTo', [
+    x,
+    y
+   ]);
   }
   function quadraticCurveTo(xa, ya, x, y) {
-   cmds.push({
-    cmd: 'quadraticCurveTo',
-    args: [
-     xa,
-     ya,
-     x,
-     y
-    ]
-   });
+   cmds.add('quadraticCurveTo', [
+    xa,
+    ya,
+    x,
+    y
+   ]);
   }
   var i = 0;
   var numberOfContours = (code[i] << 24 | code[i + 1] << 16) >> 16;
@@ -42412,20 +42410,17 @@ var FontRendererFactory = function FontRendererFactoryClosure() {
     }
     var subglyph = font.glyphs[glyphIndex];
     if (subglyph) {
-     cmds.push({ cmd: 'save' });
-     cmds.push({
-      cmd: 'transform',
-      args: [
-       scaleX,
-       scale01,
-       scale10,
-       scaleY,
-       x,
-       y
-      ]
-     });
+     cmds.add('save');
+     cmds.add('transform', [
+      scaleX,
+      scale01,
+      scale10,
+      scaleY,
+      x,
+      y
+     ]);
      compileGlyf(subglyph, cmds, font);
-     cmds.push({ cmd: 'restore' });
+     cmds.add('restore');
     }
    } while (flags & 0x20);
   } else {
@@ -42516,35 +42511,26 @@ var FontRendererFactory = function FontRendererFactoryClosure() {
   var x = 0, y = 0;
   var stems = 0;
   function moveTo(x, y) {
-   cmds.push({
-    cmd: 'moveTo',
-    args: [
-     x,
-     y
-    ]
-   });
+   cmds.add('moveTo', [
+    x,
+    y
+   ]);
   }
   function lineTo(x, y) {
-   cmds.push({
-    cmd: 'lineTo',
-    args: [
-     x,
-     y
-    ]
-   });
+   cmds.add('lineTo', [
+    x,
+    y
+   ]);
   }
   function bezierCurveTo(x1, y1, x2, y2, x, y) {
-   cmds.push({
-    cmd: 'bezierCurveTo',
-    args: [
-     x1,
-     y1,
-     x2,
-     y2,
-     x,
-     y
-    ]
-   });
+   cmds.add('bezierCurveTo', [
+    x1,
+    y1,
+    x2,
+    y2,
+    x,
+    y
+   ]);
   }
   function parse(code) {
    var i = 0;
@@ -42691,17 +42677,14 @@ var FontRendererFactory = function FontRendererFactoryClosure() {
       var bchar = stack.pop();
       y = stack.pop();
       x = stack.pop();
-      cmds.push({ cmd: 'save' });
-      cmds.push({
-       cmd: 'translate',
-       args: [
-        x,
-        y
-       ]
-      });
+      cmds.add('save');
+      cmds.add('translate', [
+       x,
+       y
+      ]);
       var cmap = lookupCmap(font.cmap, String.fromCharCode(font.glyphNameMap[StandardEncoding[achar]]));
       compileCharString(font.glyphs[cmap.glyphId], cmds, font);
-      cmds.push({ cmd: 'restore' });
+      cmds.add('restore');
       cmap = lookupCmap(font.cmap, String.fromCharCode(font.glyphNameMap[StandardEncoding[bchar]]));
       compileCharString(font.glyphs[cmap.glyphId], cmds, font);
      }
@@ -42868,6 +42851,34 @@ var FontRendererFactory = function FontRendererFactoryClosure() {
   parse(code);
  }
  var noop = '';
+ function Commands() {
+  this.cmds = [];
+ }
+ Commands.prototype = {
+  add: function Commands_add(cmd, args) {
+   if (args) {
+    if (args.some(function (arg) {
+      return typeof arg !== 'number';
+     })) {
+     warn('Commands.add - "' + cmd + '" has at least one non-number arg: "' + args + '".');
+     var newArgs = args.map(function (arg) {
+      return typeof arg === 'number' ? arg : 0;
+     });
+     this.cmds.push({
+      cmd: cmd,
+      args: newArgs
+     });
+    } else {
+     this.cmds.push({
+      cmd: cmd,
+      args: args
+     });
+    }
+   } else {
+    this.cmds.push({ cmd: cmd });
+   }
+  }
+ };
  function CompiledFont(fontMatrix) {
   this.compiledGlyphs = Object.create(null);
   this.compiledCharCodeToGlyphId = Object.create(null);
@@ -42890,22 +42901,13 @@ var FontRendererFactory = function FontRendererFactoryClosure() {
    if (!code || code.length === 0 || code[0] === 14) {
     return noop;
    }
-   var cmds = [];
-   cmds.push({ cmd: 'save' });
-   cmds.push({
-    cmd: 'transform',
-    args: this.fontMatrix.slice()
-   });
-   cmds.push({
-    cmd: 'scale',
-    args: [
-     'size',
-     '-size'
-    ]
-   });
+   var cmds = new Commands();
+   cmds.add('save');
+   cmds.add('transform', this.fontMatrix.slice());
+   cmds.add('scale');
    this.compileGlyphImpl(code, cmds);
-   cmds.push({ cmd: 'restore' });
-   return cmds;
+   cmds.add('restore');
+   return cmds.cmds;
   },
   compileGlyphImpl: function () {
    error('Children classes should implement this.');
@@ -55994,11 +55996,6 @@ Object.defineProperty(FontLoader, 'isSyncFontLoadingSupported', {
  enumerable: true,
  configurable: true
 });
-var IsEvalSupportedCached = {
- get value() {
-  return shadow(this, 'value', sharedUtil.isEvalSupported());
- }
-};
 var FontFaceObject = function FontFaceObjectClosure() {
  function FontFaceObject(translatedData, options) {
   this.compiledGlyphs = Object.create(null);
@@ -56043,32 +56040,18 @@ var FontFaceObject = function FontFaceObjectClosure() {
    if (!(character in this.compiledGlyphs)) {
     var cmds = objs.get(this.loadedName + '_path_' + character);
     var current, i, len;
-    if (this.options.isEvalSupported && IsEvalSupportedCached.value) {
-     var args, js = '';
+    this.compiledGlyphs[character] = function (c, size) {
      for (i = 0, len = cmds.length; i < len; i++) {
       current = cmds[i];
-      if (current.args !== undefined) {
-       args = current.args.join(',');
-      } else {
-       args = '';
+      if (current.cmd === 'scale') {
+       current.args = [
+        size,
+        -size
+       ];
       }
-      js += 'c.' + current.cmd + '(' + args + ');\n';
+      c[current.cmd].apply(c, current.args);
      }
-     this.compiledGlyphs[character] = new Function('c', 'size', js);
-    } else {
-     this.compiledGlyphs[character] = function (c, size) {
-      for (i = 0, len = cmds.length; i < len; i++) {
-       current = cmds[i];
-       if (current.cmd === 'scale') {
-        current.args = [
-         size,
-         -size
-        ];
-       }
-       c[current.cmd].apply(c, current.args);
-      }
-     };
-    }
+    };
    }
    return this.compiledGlyphs[character];
   }
