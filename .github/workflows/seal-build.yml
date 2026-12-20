@@ -1,0 +1,93 @@
+# Seal build-and-test workflow for pdfjs-dist.
+# The pdfjs-dist repository has no CI of its own: it is the pre-built output of
+# mozilla/pdf.js `gulp dist`, published with `npm publish` (Node 6.9.4, npm 4.1.2).
+# This workflow packs the repository with that npm, then runs the unit specs that
+# ship in lib/test/unit against the packed files with jasmine in Node 6.
+name: Seal build and test
+
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "Jasmine --filter regex; empty runs the full suite"
+        required: false
+        default: ""
+
+env:
+  NPM_CONFIG_REGISTRY: https://:2017-03-09T22%3A13%3A47.330000Z@time-machines-npm.sealsecurity.io/
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache npm downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-tools-npm4.1.2-jasmine2.5.3
+
+      # Node 6's bundled CA store predates the registry's current certificates,
+      # so the release-era tools are fetched with a current Node and run on Node 6.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install release-era tools (npm 4.1.2, jasmine 2.5.3)
+        run: |
+          mkdir -p "$RUNNER_TEMP/tools"
+          npm install --prefix "$RUNNER_TEMP/tools" --no-save --no-package-lock npm@4.1.2 jasmine@2.5.3
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 6.9.4
+
+      - name: Pack (npm 4.1.2 on Node 6.9.4)
+        run: |
+          node --version
+          node "$RUNNER_TEMP/tools/node_modules/npm/bin/npm-cli.js" --version
+          # This workflow file is not part of the package.
+          rm -rf .github
+          # The published LICENSE carries CRLF line endings (copied from the
+          # pdf.js gulp output); the pdfjs-dist git tree stores it LF-normalised.
+          sed -i 's/\r*$/\r/' LICENSE
+          node "$RUNNER_TEMP/tools/node_modules/npm/bin/npm-cli.js" pack
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          mv pdfjs-dist-*.tgz "$GITHUB_WORKSPACE/dist/"
+          ls -l "$GITHUB_WORKSPACE/dist"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pdfjs-dist-tgz
+          path: dist/pdfjs-dist-*.tgz
+          if-no-files-found: error
+
+      - name: Unit tests (jasmine 2.5.3 on Node 6.9.4, against the packed files)
+        env:
+          TEST_FILTER: ${{ inputs.test-filter }}
+        run: |
+          set -euo pipefail
+          T="$RUNNER_TEMP/pkgtest"
+          rm -rf "$T" && mkdir -p "$T"
+          tar xzf "$GITHUB_WORKSPACE"/dist/pdfjs-dist-*.tgz -C "$T"
+          cd "$T/package"
+          # cmap_spec loads binary CMaps from ./external/bcmaps/ under Node (the
+          # pdf.js repo layout); the dist ships the same files under cmaps/.
+          mkdir -p external
+          ln -s ../cmaps external/bcmaps
+          SPECS=""
+          for s in annotation bidi cff_parser cmap crypto document evaluator fonts \
+                   function murmurhash3 parser primitives stream type1_parser unicode util; do
+            SPECS="$SPECS lib/test/unit/${s}_spec.js"
+          done
+          FILTER_ARGS=()
+          if [ -n "${TEST_FILTER}" ]; then FILTER_ARGS=("--filter=${TEST_FILTER}"); fi
+          node "$RUNNER_TEMP/tools/node_modules/jasmine/bin/jasmine.js" $SPECS "${FILTER_ARGS[@]+"${FILTER_ARGS[@]}"}"
+          echo "=== Spec files not run (browser-only; upstream runs them only in a browser via the pdf.js test server) ==="
+          echo "SKIPPED lib/test/unit/api_spec.js: needs window.location, WHATWG URL global (absent in Node 6), XHR and ~20 test PDFs from pdf.js test/pdfs/ that are not part of pdfjs-dist"
+          echo "SKIPPED lib/test/unit/dom_utils_spec.js: needs a DOM document (CustomStyle/createElement)"
+          echo "SKIPPED lib/test/unit/metadata_spec.js: needs the browser DOMParser global"
+          echo "SKIPPED lib/test/unit/network_spec.js: needs window/XMLHttpRequest and pdf.js test/pdfs/ files"
+          echo "SKIPPED lib/test/unit/ui_utils_spec.js: requires ../build/pdf.js relative to the pdf.js build tree, which pdfjs-dist does not have"
